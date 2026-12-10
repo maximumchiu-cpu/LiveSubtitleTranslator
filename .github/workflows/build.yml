@@ -29,7 +29,7 @@ jobs:
           android {
               namespace = "com.example.livesubtitle"
               compileSdk = 34
-              defaultConfig { applicationId = "com.example.livesubtitle"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "1.0" }
+              defaultConfig { applicationId = "com.example.livesubtitle"; minSdk = 26; targetSdk = 34; versionCode = 2; versionName = "1.1" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -47,6 +47,7 @@ jobs:
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <application android:label="即時字幕翻譯" android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
@@ -77,27 +78,37 @@ jobs:
               private lateinit var startBtn: Button
               private val launcher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
                   if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-                      val i = Intent(this, ScreenTranslateService::class.java).apply { putExtra("CODE", res.resultCode); putExtra("DATA", res.data) }
-                      if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-                      moveTaskToBack(true)
+                      try {
+                          val i = Intent(this, ScreenTranslateService::class.java).apply {
+                              putExtra("CODE", res.resultCode)
+                              putExtra("DATA", res.data)
+                          }
+                          if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                          moveTaskToBack(true)
+                      } catch (e: Exception) {
+                          statusText.text = "啟動服務失敗：${e.message}"
+                      }
                   }
               }
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(64, 64, 64, 64) }
-                  statusText = TextView(this).apply { text = "下載離線翻譯模型中 (約30MB)..."; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, 0, 0, 48) }
+                  statusText = TextView(this).apply { text = "v1.1 檢查離線翻譯模型中..."; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, 0, 0, 48) }
                   startBtn = Button(this).apply { text = "啟動透明字幕翻譯"; isEnabled = false; setOnClickListener { startCapture() } }
                   val stopBtn = Button(this).apply { text = "停止服務"; setOnClickListener { stopService(Intent(this@MainActivity, ScreenTranslateService::class.java)) } }
                   layout.addView(statusText); layout.addView(startBtn); layout.addView(stopBtn); setContentView(layout)
                   val opts = TranslatorOptions.Builder().setSourceLanguage(TranslateLanguage.ENGLISH).setTargetLanguage(TranslateLanguage.CHINESE).build()
                   Translation.getClient(opts).downloadModelIfNeeded(DownloadConditions.Builder().build())
-                      .addOnSuccessListener { statusText.text = "模型已就緒！點擊下方啟動"; startBtn.isEnabled = true }
+                      .addOnSuccessListener { statusText.text = "v1.1 模型已就緒！點擊下方啟動"; startBtn.isEnabled = true }
                       .addOnFailureListener { statusText.text = "下載失敗：${it.message}" }
               }
               private fun startCapture() {
                   if (!Settings.canDrawOverlays(this)) {
                       startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                       return
+                  }
+                  if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
                   }
                   val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                   launcher.launch(mgr.createScreenCaptureIntent())
@@ -132,9 +143,9 @@ jobs:
               private var mp: MediaProjection? = null
               private var vd: VirtualDisplay? = null
               private var ir: ImageReader? = null
-              private lateinit var boxView: View
+              private var boxView: View? = null
               private lateinit var boxParams: WindowManager.LayoutParams
-              private lateinit var subView: TextView
+              private var subView: TextView? = null
               private lateinit var subParams: WindowManager.LayoutParams
               private val ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
               private lateinit var translator: Translator
@@ -150,12 +161,13 @@ jobs:
               override fun onCreate() {
                   super.onCreate()
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
-                  w = resources.displayMetrics.widthPixels; h = resources.displayMetrics.heightPixels; dpi = resources.displayMetrics.densityDpi
+                  val dm = resources.displayMetrics
+                  w = dm.widthPixels; h = dm.heightPixels; dpi = dm.densityDpi
                   translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(TranslateLanguage.ENGLISH).setTargetLanguage(TranslateLanguage.CHINESE).build())
-                  setupViews()
               }
               @SuppressLint("ClickableViewAccessibility")
               private fun setupViews() {
+                  if (boxView != null) return
                   val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
                   boxView = FrameLayout(this).apply {
                       background = GradientDrawable().apply { setColor(Color.parseColor("#15FF0000")); setStroke(4, Color.RED); cornerRadius = 12f }
@@ -164,16 +176,16 @@ jobs:
                   boxParams = WindowManager.LayoutParams((w * 0.85).toInt(), (h * 0.12).toInt(), type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
                       gravity = Gravity.TOP or Gravity.START; x = (w * 0.075).toInt(); y = (h * 0.65).toInt()
                   }
-                  drag(boxView, boxParams); wm.addView(boxView, boxParams)
+                  drag(boxView!!, boxParams); wm.addView(boxView, boxParams)
 
                   subView = TextView(this).apply {
-                      text = "等待英文字幕..."; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(24, 16, 24, 16)
+                      text = "v1.1 等待英文字幕..."; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(24, 16, 24, 16)
                       background = GradientDrawable().apply { setColor(Color.parseColor("#99000000")); cornerRadius = 16f }
                   }
                   subParams = WindowManager.LayoutParams((w * 0.9).toInt(), WindowManager.LayoutParams.WRAP_CONTENT, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
                       gravity = Gravity.TOP or Gravity.START; x = (w * 0.05).toInt(); y = (h * 0.80).toInt()
                   }
-                  drag(subView, subParams); wm.addView(subView, subParams)
+                  drag(subView!!, subParams); wm.addView(subView, subParams)
               }
               @SuppressLint("ClickableViewAccessibility")
               private fun drag(v: View, p: WindowManager.LayoutParams) {
@@ -190,7 +202,9 @@ jobs:
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
                   val code = intent?.getIntExtra("CODE", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
                   val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("DATA", Intent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra("DATA")
-                  if (data != null && !running) {
+                  if (data == null) return START_NOT_STICKY
+
+                  try {
                       if (Build.VERSION.SDK_INT >= 26) {
                           getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("sub", "翻譯服務", NotificationManager.IMPORTANCE_LOW))
                           val notif = Notification.Builder(this, "sub").setContentTitle("即時字幕翻譯中").setSmallIcon(android.R.drawable.ic_menu_info_details).build()
@@ -200,24 +214,36 @@ jobs:
                               startForeground(1, notif)
                           }
                       }
-                      mp = (getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(code, data)
-                      running = true
-                      ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-                      vd = mp?.createVirtualDisplay("Sub", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, ir?.surface, null, null)
-                      handler.post(object : Runnable { override fun run() { if (running) { if (!busy) scan(); handler.postDelayed(this, 450) } } })
+                      setupViews()
+                      if (!running) {
+                          mp = (getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(code, data)
+                          mp?.registerCallback(object : MediaProjection.Callback() {
+                              override fun onStop() {
+                                  stopSelf()
+                              }
+                          }, handler)
+                          running = true
+                          ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+                          vd = mp?.createVirtualDisplay("Sub", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, ir?.surface, null, null)
+                          handler.post(object : Runnable { override fun run() { if (running) { if (!busy) scan(); handler.postDelayed(this, 450) } } })
+                      }
+                  } catch (e: Exception) {
+                      setupViews()
+                      subView?.text = "錯誤：${e.javaClass.simpleName} - ${e.message}"
                   }
                   return START_STICKY
               }
               private fun scan() {
+                  val bv = boxView ?: return
                   val img = ir?.acquireLatestImage() ?: return
                   busy = true
                   try {
                       val pl = img.planes[0]
                       val bmp = Bitmap.createBitmap(w + (pl.rowStride - pl.pixelStride * w) / pl.pixelStride, h, Bitmap.Config.ARGB_8888)
                       bmp.copyPixelsFromBuffer(pl.buffer)
-                      val loc = IntArray(2); boxView.getLocationOnScreen(loc)
+                      val loc = IntArray(2); bv.getLocationOnScreen(loc)
                       val cx = loc[0].coerceIn(0, bmp.width - 1); val cy = loc[1].coerceIn(0, bmp.height - 1)
-                      val cw = boxView.width.coerceAtMost(bmp.width - cx); val ch = boxView.height.coerceAtMost(bmp.height - cy)
+                      val cw = bv.width.coerceAtMost(bmp.width - cx); val ch = bv.height.coerceAtMost(bmp.height - cy)
                       if (cw > 10 && ch > 10) {
                           val crop = Bitmap.createBitmap(bmp, cx, cy, cw, ch)
                           ocr.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { res ->
@@ -225,7 +251,7 @@ jobs:
                               val txt = res.text.replace("✥ 拖曳紅框罩住英文字幕", "").replace("\n", " ").trim()
                               if (txt.length >= 2 && txt != lastTxt) {
                                   lastTxt = txt
-                                  translator.translate(txt).addOnSuccessListener { subView.text = it }
+                                  translator.translate(txt).addOnSuccessListener { subView?.text = it }
                               }
                               busy = false
                           }.addOnFailureListener { crop.recycle(); busy = false }
@@ -235,8 +261,8 @@ jobs:
               }
               override fun onDestroy() {
                   running = false; handler.removeCallbacksAndMessages(null); vd?.release(); ir?.close(); mp?.stop()
-                  if (::boxView.isInitialized) wm.removeView(boxView)
-                  if (::subView.isInitialized) wm.removeView(subView)
+                  boxView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+                  subView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
                   super.onDestroy()
               }
           }
@@ -248,4 +274,3 @@ jobs:
         with:
           name: LiveSubtitleTranslator-debug
           path: app/build/outputs/apk/debug/app-debug.apk
-          
