@@ -29,7 +29,7 @@ jobs:
           android {
               namespace = "com.example.livesubtitle"
               compileSdk = 34
-              defaultConfig { applicationId = "com.example.livesubtitle"; minSdk = 26; targetSdk = 34; versionCode = 6; versionName = "1.5" }
+              defaultConfig { applicationId = "com.example.livesubtitle"; minSdk = 26; targetSdk = 34; versionCode = 7; versionName = "1.6" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -48,6 +48,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
               <application android:label="即時字幕翻譯" android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
@@ -96,7 +97,7 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(64, 64, 64, 64) }
-                  statusText = TextView(this).apply { text = "v1.5 檢查離線翻譯模型中..."; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, 0, 0, 32) }
+                  statusText = TextView(this).apply { text = "v1.6 檢查離線翻譯模型中..."; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, 0, 0, 32) }
                   zhOnlyCheck = CheckBox(this).apply {
                       text = "只顯示繁體中文（隱藏英文原文）"
                       textSize = 15f
@@ -108,7 +109,7 @@ jobs:
                   layout.addView(statusText); layout.addView(zhOnlyCheck); layout.addView(startBtn); layout.addView(stopBtn); setContentView(layout)
                   val opts = TranslatorOptions.Builder().setSourceLanguage(TranslateLanguage.ENGLISH).setTargetLanguage(TranslateLanguage.CHINESE).build()
                   Translation.getClient(opts).downloadModelIfNeeded(DownloadConditions.Builder().build())
-                      .addOnSuccessListener { statusText.text = "v1.5 模型已就緒！點擊下方啟動"; startBtn.isEnabled = true }
+                      .addOnSuccessListener { statusText.text = "v1.6 模型已就緒！點擊下方啟動"; startBtn.isEnabled = true }
                       .addOnFailureListener { statusText.text = "下載失敗：${it.message}" }
               }
               private fun startCapture() {
@@ -133,6 +134,7 @@ jobs:
           package com.example.livesubtitle
           import android.annotation.SuppressLint
           import android.app.*
+          import android.content.ContentValues
           import android.content.Context
           import android.content.Intent
           import android.content.pm.ServiceInfo
@@ -144,6 +146,7 @@ jobs:
           import android.media.projection.MediaProjection
           import android.media.projection.MediaProjectionManager
           import android.os.*
+          import android.provider.MediaStore
           import android.text.SpannableString
           import android.text.Spanned
           import android.text.style.ForegroundColorSpan
@@ -156,6 +159,10 @@ jobs:
           import com.google.mlkit.vision.common.InputImage
           import com.google.mlkit.vision.text.TextRecognition
           import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+          import java.io.File
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
 
           class ScreenTranslateService : Service() {
               private lateinit var wm: WindowManager
@@ -168,6 +175,7 @@ jobs:
               private var resizeHandle: TextView? = null
               private var subContainer: FrameLayout? = null
               private var subView: TextView? = null
+              private var saveBtn: TextView? = null
               private var modeBtn: TextView? = null
               private var lockBtn: TextView? = null
               private lateinit var subParams: WindowManager.LayoutParams
@@ -180,6 +188,9 @@ jobs:
               private var busy = false
               private var lastTxt = ""
               private var lastZh = ""
+              private val transcriptLog = mutableListOf<String>()
+              private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+              private val fileFmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
               private var w = 1080
               private var h = 1920
               private var dpi = 320
@@ -198,7 +209,7 @@ jobs:
                   val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
 
                   boxParams = WindowManager.LayoutParams((w * 0.85).toInt(), (h * 0.14).toInt(), type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
-                      gravity = Gravity.TOP or Gravity.START; x = (w * 0.075).toInt(); y = (h * 0.60).toInt()
+                      gravity = Gravity.TOP or Gravity.START; x = (w * 0.075).toInt(); y = (h * 0.08).toInt()
                   }
 
                   hintView = TextView(this).apply {
@@ -231,8 +242,17 @@ jobs:
                   drag(boxView!!, boxParams); wm.addView(boxView, boxParams)
 
                   subView = TextView(this).apply {
-                      text = "v1.5 就緒，等待英文字幕..."; textSize = 17f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-                      setPadding(28, 44, 28, 18)
+                      text = "v1.6 就緒，等待英文字幕..."; textSize = 17f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                      setPadding(28, 48, 28, 18)
+                  }
+
+                  saveBtn = TextView(this).apply {
+                      text = "💾 存檔(0)"
+                      textSize = 11f
+                      setTextColor(Color.WHITE)
+                      setPadding(16, 8, 16, 8)
+                      background = GradientDrawable().apply { setColor(Color.parseColor("#CC2E7D32")); cornerRadius = 12f }
+                      setOnClickListener { saveTranscript() }
                   }
 
                   modeBtn = TextView(this).apply {
@@ -248,7 +268,7 @@ jobs:
                   }
 
                   lockBtn = TextView(this).apply {
-                      text = "🔓 鎖定紅框"
+                      text = "🔓 鎖定"
                       textSize = 11f
                       setTextColor(Color.WHITE)
                       setPadding(16, 8, 16, 8)
@@ -258,8 +278,11 @@ jobs:
 
                   val btnBar = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
+                      addView(saveBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                          setMargins(0, 0, 10, 0)
+                      })
                       addView(modeBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                          setMargins(0, 0, 12, 0)
+                          setMargins(0, 0, 10, 0)
                       })
                       addView(lockBtn)
                   }
@@ -274,9 +297,41 @@ jobs:
                   }
 
                   subParams = WindowManager.LayoutParams((w * 0.92).toInt(), WindowManager.LayoutParams.WRAP_CONTENT, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
-                      gravity = Gravity.TOP or Gravity.START; x = (w * 0.04).toInt(); y = (h * 0.76).toInt()
+                      gravity = Gravity.TOP or Gravity.START; x = (w * 0.04).toInt(); y = (h * 0.24).toInt()
                   }
                   drag(subContainer!!, subParams); wm.addView(subContainer, subParams)
+              }
+
+              private fun saveTranscript() {
+                  if (transcriptLog.isEmpty()) {
+                      subView?.text = "目前尚無字幕紀錄可儲存"
+                      return
+                  }
+                  val count = transcriptLog.size
+                  val content = transcriptLog.joinToString("\n\n")
+                  val fileName = "Subtitle_${fileFmt.format(Date())}.txt"
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          val values = ContentValues().apply {
+                              put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                              put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                              put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                          }
+                          val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                          if (uri != null) {
+                              contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                          }
+                      } else {
+                          val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                          if (!dir.exists()) dir.mkdirs()
+                          File(dir, fileName).writeText(content, Charsets.UTF_8)
+                      }
+                      transcriptLog.clear()
+                      saveBtn?.text = "💾 存檔(0)"
+                      subView?.text = "✅ 已存 $count 句至 Download/$fileName"
+                  } catch (e: Exception) {
+                      subView?.text = "存檔失敗：${e.message}"
+                  }
               }
 
               private fun toggleLanguageMode() {
@@ -296,130 +351,4 @@ jobs:
                       val combined = "$lastTxt\n$lastZh"
                       val span = SpannableString(combined).apply {
                           setSpan(ForegroundColorSpan(Color.parseColor("#B0BEC5")), 0, lastTxt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                          setSpan(RelativeSizeSpan(0.82f), 0, lastTxt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                          setSpan(ForegroundColorSpan(Color.WHITE), lastTxt.length + 1, combined.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                      }
-                      subView?.text = span
-                  }
-              }
-
-              private fun toggleBoxLock() {
-                  val bv = boxView ?: return
-                  isBoxLocked = !isBoxLocked
-                  if (isBoxLocked) {
-                      boxParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                      bv.background = GradientDrawable().apply { setColor(Color.TRANSPARENT); setStroke(3, Color.parseColor("#88FF4444")); cornerRadius = 12f }
-                      hintView?.visibility = View.GONE
-                      resizeHandle?.visibility = View.GONE
-                      lockBtn?.text = "🔒 已鎖定穿透"
-                      (lockBtn?.background as? GradientDrawable)?.setColor(Color.parseColor("#CCE53935"))
-                  } else {
-                      boxParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                      bv.background = GradientDrawable().apply { setColor(Color.parseColor("#15FF0000")); setStroke(4, Color.RED); cornerRadius = 12f }
-                      hintView?.visibility = View.VISIBLE
-                      resizeHandle?.visibility = View.VISIBLE
-                      lockBtn?.text = "🔓 鎖定紅框"
-                      (lockBtn?.background as? GradientDrawable)?.setColor(Color.parseColor("#44FFFFFF"))
-                  }
-                  wm.updateViewLayout(bv, boxParams)
-              }
-
-              @SuppressLint("ClickableViewAccessibility")
-              private fun drag(v: View, p: WindowManager.LayoutParams) {
-                  var ix = 0; var iy = 0; var tx = 0f; var ty = 0f
-                  v.setOnTouchListener { _, e ->
-                      when (e.action) {
-                          MotionEvent.ACTION_DOWN -> { ix = p.x; iy = p.y; tx = e.rawX; ty = e.rawY; true }
-                          MotionEvent.ACTION_MOVE -> { p.x = ix + (e.rawX - tx).toInt(); p.y = iy + (e.rawY - ty).toInt(); wm.updateViewLayout(v, p); true }
-                          else -> false
-                      }
-                  }
-              }
-              @SuppressLint("WrongConstant")
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val code = intent?.getIntExtra("CODE", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
-                  val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("DATA", Intent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra("DATA")
-                  if (data == null) return START_NOT_STICKY
-
-                  isZhOnly = intent.getBooleanExtra("ZH_ONLY", isZhOnly)
-                  try {
-                      if (Build.VERSION.SDK_INT >= 26) {
-                          getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("sub", "翻譯服務", NotificationManager.IMPORTANCE_LOW))
-                          val notif = Notification.Builder(this, "sub").setContentTitle("即時字幕翻譯中").setSmallIcon(android.R.drawable.ic_menu_info_details).build()
-                          if (Build.VERSION.SDK_INT >= 29) {
-                              startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-                          } else {
-                              startForeground(1, notif)
-                          }
-                      }
-                      setupViews()
-                      modeBtn?.text = if (isZhOnly) "🀄 純中文" else "🀄 雙語"
-                      (modeBtn?.background as? GradientDrawable)?.setColor(
-                          if (isZhOnly) Color.parseColor("#CC1E88E5") else Color.parseColor("#44FFFFFF")
-                      )
-                      if (!running) {
-                          mp = (getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(code, data)
-                          mp?.registerCallback(object : MediaProjection.Callback() {
-                              override fun onStop() {
-                                  stopSelf()
-                              }
-                          }, handler)
-                          running = true
-                          ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-                          vd = mp?.createVirtualDisplay("Sub", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, ir?.surface, null, null)
-                          handler.post(object : Runnable { override fun run() { if (running) { if (!busy) scan(); handler.postDelayed(this, 450) } } })
-                      }
-                  } catch (e: Exception) {
-                      setupViews()
-                      subView?.text = "錯誤：${e.javaClass.simpleName} - ${e.message}"
-                  }
-                  return START_STICKY
-              }
-              private fun scan() {
-                  val bv = boxView ?: return
-                  val img = ir?.acquireLatestImage() ?: return
-                  busy = true
-                  try {
-                      val pl = img.planes[0]
-                      val bmp = Bitmap.createBitmap(w + (pl.rowStride - pl.pixelStride * w) / pl.pixelStride, h, Bitmap.Config.ARGB_8888)
-                      bmp.copyPixelsFromBuffer(pl.buffer)
-                      val loc = IntArray(2); bv.getLocationOnScreen(loc)
-                      val cx = loc[0].coerceIn(0, bmp.width - 1); val cy = loc[1].coerceIn(0, bmp.height - 1)
-                      val cw = bv.width.coerceAtMost(bmp.width - cx); val ch = bv.height.coerceAtMost(bmp.height - cy)
-                      if (cw > 10 && ch > 10) {
-                          val crop = Bitmap.createBitmap(bmp, cx, cy, cw, ch)
-                          ocr.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { res ->
-                              crop.recycle()
-                              val txt = res.text
-                                  .replace("✥ 拖曳移動 / 右下縮放", "")
-                                  .replace("↘", "")
-                                  .replace("\n", " ")
-                                  .trim()
-                              if (txt.length >= 2 && txt != lastTxt) {
-                                  lastTxt = txt
-                                  translator.translate(txt).addOnSuccessListener { zh ->
-                                      lastZh = zh
-                                      renderSubtitle()
-                                  }
-                              }
-                              busy = false
-                          }.addOnFailureListener { crop.recycle(); busy = false }
-                      } else busy = false
-                      bmp.recycle()
-                  } catch (e: Exception) { busy = false } finally { img.close() }
-              }
-              override fun onDestroy() {
-                  running = false; handler.removeCallbacksAndMessages(null); vd?.release(); ir?.close(); mp?.stop()
-                  boxView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-                  subContainer?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-                  super.onDestroy()
-              }
-          }
-          EOF
-          gradle wrapper --gradle-version 8.5
-          chmod +x gradlew
-          ./gradlew assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LiveSubtitleTranslator-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+                          s
