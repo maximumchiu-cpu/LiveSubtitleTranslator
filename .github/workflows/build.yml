@@ -110,6 +110,7 @@ jobs:
           import android.app.*
           import android.content.Context
           import android.content.Intent
+          import android.content.pm.ServiceInfo
           import android.graphics.*
           import android.graphics.drawable.GradientDrawable
           import android.hardware.display.DisplayManager
@@ -148,10 +149,6 @@ jobs:
               override fun onBind(intent: Intent?): IBinder? = null
               override fun onCreate() {
                   super.onCreate()
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("sub", "翻譯服務", NotificationManager.IMPORTANCE_LOW))
-                      startForeground(1, Notification.Builder(this, "sub").setContentTitle("即時字幕翻譯中").setSmallIcon(android.R.drawable.ic_menu_info_details).build())
-                  }
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
                   w = resources.displayMetrics.widthPixels; h = resources.displayMetrics.heightPixels; dpi = resources.displayMetrics.densityDpi
                   translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(TranslateLanguage.ENGLISH).setTargetLanguage(TranslateLanguage.CHINESE).build())
@@ -194,6 +191,15 @@ jobs:
                   val code = intent?.getIntExtra("CODE", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
                   val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("DATA", Intent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra("DATA")
                   if (data != null && !running) {
+                      if (Build.VERSION.SDK_INT >= 26) {
+                          getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("sub", "翻譯服務", NotificationManager.IMPORTANCE_LOW))
+                          val notif = Notification.Builder(this, "sub").setContentTitle("即時字幕翻譯中").setSmallIcon(android.R.drawable.ic_menu_info_details).build()
+                          if (Build.VERSION.SDK_INT >= 29) {
+                              startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                          } else {
+                              startForeground(1, notif)
+                          }
+                      }
                       mp = (getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(code, data)
                       running = true
                       ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
@@ -242,3 +248,4 @@ jobs:
         with:
           name: LiveSubtitleTranslator-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          
