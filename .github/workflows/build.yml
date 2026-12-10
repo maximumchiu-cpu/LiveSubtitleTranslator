@@ -29,7 +29,7 @@ jobs:
           android {
               namespace = "com.example.livesubtitle"
               compileSdk = 34
-              defaultConfig { applicationId = "com.example.livesubtitle"; minSdk = 26; targetSdk = 34; versionCode = 2; versionName = "1.1" }
+              defaultConfig { applicationId = "com.example.livesubtitle"; minSdk = 26; targetSdk = 34; versionCode = 4; versionName = "1.3" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -93,13 +93,13 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(64, 64, 64, 64) }
-                  statusText = TextView(this).apply { text = "v1.1 檢查離線翻譯模型中..."; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, 0, 0, 48) }
-                  startBtn = Button(this).apply { text = "啟動透明字幕翻譯"; isEnabled = false; setOnClickListener { startCapture() } }
+                  statusText = TextView(this).apply { text = "v1.3 檢查離線翻譯模型中..."; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, 0, 0, 48) }
+                  startBtn = Button(this).apply { text = "啟動雙語字幕翻譯"; isEnabled = false; setOnClickListener { startCapture() } }
                   val stopBtn = Button(this).apply { text = "停止服務"; setOnClickListener { stopService(Intent(this@MainActivity, ScreenTranslateService::class.java)) } }
                   layout.addView(statusText); layout.addView(startBtn); layout.addView(stopBtn); setContentView(layout)
                   val opts = TranslatorOptions.Builder().setSourceLanguage(TranslateLanguage.ENGLISH).setTargetLanguage(TranslateLanguage.CHINESE).build()
                   Translation.getClient(opts).downloadModelIfNeeded(DownloadConditions.Builder().build())
-                      .addOnSuccessListener { statusText.text = "v1.1 模型已就緒！點擊下方啟動"; startBtn.isEnabled = true }
+                      .addOnSuccessListener { statusText.text = "v1.3 模型已就緒！點擊下方啟動"; startBtn.isEnabled = true }
                       .addOnFailureListener { statusText.text = "下載失敗：${it.message}" }
               }
               private fun startCapture() {
@@ -130,6 +130,10 @@ jobs:
           import android.media.projection.MediaProjection
           import android.media.projection.MediaProjectionManager
           import android.os.*
+          import android.text.SpannableString
+          import android.text.Spanned
+          import android.text.style.ForegroundColorSpan
+          import android.text.style.RelativeSizeSpan
           import android.view.*
           import android.widget.FrameLayout
           import android.widget.TextView
@@ -143,7 +147,7 @@ jobs:
               private var mp: MediaProjection? = null
               private var vd: VirtualDisplay? = null
               private var ir: ImageReader? = null
-              private var boxView: View? = null
+              private var boxView: FrameLayout? = null
               private lateinit var boxParams: WindowManager.LayoutParams
               private var subView: TextView? = null
               private lateinit var subParams: WindowManager.LayoutParams
@@ -169,21 +173,42 @@ jobs:
               private fun setupViews() {
                   if (boxView != null) return
                   val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+
+                  boxParams = WindowManager.LayoutParams((w * 0.85).toInt(), (h * 0.14).toInt(), type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+                      gravity = Gravity.TOP or Gravity.START; x = (w * 0.075).toInt(); y = (h * 0.60).toInt()
+                  }
+
+                  val resizeHandle = TextView(this).apply {
+                      text = "↘"; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                      background = GradientDrawable().apply { setColor(Color.parseColor("#CCFF0000")); cornerRadius = 8f }
+                  }
+                  var rw = 0; var rh = 0; var rtx = 0f; var rty = 0f
+                  resizeHandle.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { rw = boxParams.width; rh = boxParams.height; rtx = e.rawX; rty = e.rawY; true }
+                          MotionEvent.ACTION_MOVE -> {
+                              boxParams.width = (rw + (e.rawX - rtx).toInt()).coerceIn(150, w)
+                              boxParams.height = (rh + (e.rawY - rty).toInt()).coerceIn(60, h)
+                              wm.updateViewLayout(boxView, boxParams)
+                              true
+                          }
+                          else -> false
+                      }
+                  }
+
                   boxView = FrameLayout(this).apply {
                       background = GradientDrawable().apply { setColor(Color.parseColor("#15FF0000")); setStroke(4, Color.RED); cornerRadius = 12f }
-                      addView(TextView(context).apply { text = "✥ 拖曳紅框罩住英文字幕"; textSize = 11f; setTextColor(Color.WHITE); setPadding(16, 4, 0, 0) })
-                  }
-                  boxParams = WindowManager.LayoutParams((w * 0.85).toInt(), (h * 0.12).toInt(), type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
-                      gravity = Gravity.TOP or Gravity.START; x = (w * 0.075).toInt(); y = (h * 0.65).toInt()
+                      addView(TextView(context).apply { text = "✥ 拖曳移動 / 右下縮放"; textSize = 11f; setTextColor(Color.WHITE); setPadding(16, 4, 0, 0) })
+                      addView(resizeHandle, FrameLayout.LayoutParams(72, 72).apply { gravity = Gravity.BOTTOM or Gravity.END })
                   }
                   drag(boxView!!, boxParams); wm.addView(boxView, boxParams)
 
                   subView = TextView(this).apply {
-                      text = "v1.1 等待英文字幕..."; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(24, 16, 24, 16)
-                      background = GradientDrawable().apply { setColor(Color.parseColor("#99000000")); cornerRadius = 16f }
+                      text = "v1.3 雙語模式就緒，等待英文字幕..."; textSize = 17f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(28, 18, 28, 18)
+                      background = GradientDrawable().apply { setColor(Color.parseColor("#B3000000")); cornerRadius = 16f }
                   }
-                  subParams = WindowManager.LayoutParams((w * 0.9).toInt(), WindowManager.LayoutParams.WRAP_CONTENT, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
-                      gravity = Gravity.TOP or Gravity.START; x = (w * 0.05).toInt(); y = (h * 0.80).toInt()
+                  subParams = WindowManager.LayoutParams((w * 0.92).toInt(), WindowManager.LayoutParams.WRAP_CONTENT, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+                      gravity = Gravity.TOP or Gravity.START; x = (w * 0.04).toInt(); y = (h * 0.76).toInt()
                   }
                   drag(subView!!, subParams); wm.addView(subView, subParams)
               }
@@ -207,7 +232,7 @@ jobs:
                   try {
                       if (Build.VERSION.SDK_INT >= 26) {
                           getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("sub", "翻譯服務", NotificationManager.IMPORTANCE_LOW))
-                          val notif = Notification.Builder(this, "sub").setContentTitle("即時字幕翻譯中").setSmallIcon(android.R.drawable.ic_menu_info_details).build()
+                          val notif = Notification.Builder(this, "sub").setContentTitle("即時雙語字幕翻譯中").setSmallIcon(android.R.drawable.ic_menu_info_details).build()
                           if (Build.VERSION.SDK_INT >= 29) {
                               startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
                           } else {
@@ -248,10 +273,22 @@ jobs:
                           val crop = Bitmap.createBitmap(bmp, cx, cy, cw, ch)
                           ocr.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { res ->
                               crop.recycle()
-                              val txt = res.text.replace("✥ 拖曳紅框罩住英文字幕", "").replace("\n", " ").trim()
+                              val txt = res.text
+                                  .replace("✥ 拖曳移動 / 右下縮放", "")
+                                  .replace("↘", "")
+                                  .replace("\n", " ")
+                                  .trim()
                               if (txt.length >= 2 && txt != lastTxt) {
                                   lastTxt = txt
-                                  translator.translate(txt).addOnSuccessListener { subView?.text = it }
+                                  translator.translate(txt).addOnSuccessListener { zh ->
+                                      val combined = "$txt\n$zh"
+                                      val span = SpannableString(combined).apply {
+                                          setSpan(ForegroundColorSpan(Color.parseColor("#B0BEC5")), 0, txt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                          setSpan(RelativeSizeSpan(0.82f), 0, txt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                          setSpan(ForegroundColorSpan(Color.WHITE), txt.length + 1, combined.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                      }
+                                      subView?.text = span
+                                  }
                               }
                               busy = false
                           }.addOnFailureListener { crop.recycle(); busy = false }
