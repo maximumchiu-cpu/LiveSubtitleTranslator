@@ -295,4 +295,95 @@ jobs:
                   subView?.text = SpannableString(comb).apply {
                       setSpan(ForegroundColorSpan(Color.parseColor("#B0BEC5")), 0, lastTxt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                       setSpan(RelativeSizeSpan(0.82f), 0, lastTxt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                      setSpan(ForegroundColorSpan(Color.WHITE), lastTx
+                      setSpan(ForegroundColorSpan(Color.WHITE), lastTxt.length + 1, comb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                  }
+              }
+              private fun toggleLock() {
+                  val bv = boxView ?: return; isBoxLocked = !isBoxLocked
+                  boxParams.flags = if (isBoxLocked) WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                  bv.background = GradientDrawable().apply { setColor(if (isBoxLocked) Color.TRANSPARENT else Color.parseColor("#15FF0000")); setStroke(if (isBoxLocked) 3 else 4, if (isBoxLocked) Color.parseColor("#88FF4444") else Color.RED); cornerRadius = 12f }
+                  hintView?.visibility = if (isBoxLocked) View.GONE else View.VISIBLE
+                  resizeHandle?.visibility = if (isBoxLocked) View.GONE else View.VISIBLE
+                  lockBtn?.text = if (isBoxLocked) "🔒 已鎖定" else "🔓 鎖定"
+                  (lockBtn?.background as? GradientDrawable)?.setColor(Color.parseColor(if (isBoxLocked) "#CCE53935" else "#44FFFFFF"))
+                  wm.updateViewLayout(bv, boxParams)
+              }
+              @SuppressLint("ClickableViewAccessibility")
+              private fun drag(v: View, p: WindowManager.LayoutParams) {
+                  var ix = 0; var iy = 0; var tx = 0f; var ty = 0f
+                  v.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { ix = p.x; iy = p.y; tx = e.rawX; ty = e.rawY; true }
+                          MotionEvent.ACTION_MOVE -> { p.x = ix + (e.rawX - tx).toInt(); p.y = iy + (e.rawY - ty).toInt(); wm.updateViewLayout(v, p); true }
+                          else -> false
+                      }
+                  }
+              }
+              @SuppressLint("WrongConstant")
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val code = intent?.getIntExtra("CODE", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
+                  val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("DATA", Intent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra("DATA")
+                  if (data == null) return START_NOT_STICKY
+                  isZhOnly = intent.getBooleanExtra("ZH_ONLY", isZhOnly)
+                  try {
+                      if (Build.VERSION.SDK_INT >= 26) {
+                          getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("sub", "翻譯服務", NotificationManager.IMPORTANCE_LOW))
+                          val n = Notification.Builder(this, "sub").setContentTitle("即時字幕翻譯中").setSmallIcon(android.R.drawable.ic_menu_info_details).build()
+                          if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) else startForeground(1, n)
+                      }
+                      setupViews()
+                      if (!running) {
+                          mp = (getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(code, data)
+                          mp?.registerCallback(object : MediaProjection.Callback() { override fun onStop() { stopSelf() } }, handler)
+                          running = true; isRunning = true
+                          TileService.requestListeningState(this, ComponentName(this, SubtitleTileService::class.java))
+                          ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+                          vd = mp?.createVirtualDisplay("Sub", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, ir?.surface, null, null)
+                          handler.post(object : Runnable { override fun run() { if (running) { if (!busy) scan(); handler.postDelayed(this, 450) } } })
+                      }
+                  } catch (e: Exception) { setupViews(); subView?.text = "錯誤：${e.message}" }
+                  return START_STICKY
+              }
+              private fun scan() {
+                  val bv = boxView ?: return; val img = ir?.acquireLatestImage() ?: return; busy = true
+                  try {
+                      val pl = img.planes[0]
+                      val bmp = Bitmap.createBitmap(w + (pl.rowStride - pl.pixelStride * w) / pl.pixelStride, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(pl.buffer) }
+                      val loc = IntArray(2); bv.getLocationOnScreen(loc)
+                      val cx = loc[0].coerceIn(0, bmp.width - 1); val cy = loc[1].coerceIn(0, bmp.height - 1)
+                      val cw = bv.width.coerceAtMost(bmp.width - cx); val ch = bv.height.coerceAtMost(bmp.height - cy)
+                      if (cw > 10 && ch > 10) {
+                          val crop = Bitmap.createBitmap(bmp, cx, cy, cw, ch)
+                          ocr.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { res ->
+                              crop.recycle()
+                              val txt = res.text.replace("✥ 拖曳移動 / 右下縮放", "").replace("↘", "").replace("\n", " ").trim()
+                              if (txt.length >= 2 && txt != lastTxt) {
+                                  lastTxt = txt
+                                  translator.translate(txt).addOnSuccessListener { zh ->
+                                      lastZh = zh; logs.add("[${tFmt.format(Date())}]\n$txt\n$zh")
+                                      saveBtn?.text = "💾 存檔(${logs.size})"; renderSub()
+                                  }
+                              }
+                              busy = false
+                          }.addOnFailureListener { crop.recycle(); busy = false }
+                      } else busy = false
+                      bmp.recycle()
+                  } catch (_: Exception) { busy = false } finally { img.close() }
+              }
+              override fun onDestroy() {
+                  running = false; isRunning = false
+                  TileService.requestListeningState(this, ComponentName(this, SubtitleTileService::class.java))
+                  handler.removeCallbacksAndMessages(null); vd?.release(); ir?.close(); mp?.stop()
+                  boxView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+                  subContainer?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+                  super.onDestroy()
+              }
+          }
+          EOF
+          gradle wrapper --gradle-version 8.5
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveSubtitleTranslator-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
