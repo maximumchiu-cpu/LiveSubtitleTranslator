@@ -1,4 +1,3 @@
-
 name: Build APK
 on: [push, workflow_dispatch]
 jobs:
@@ -30,7 +29,7 @@ jobs:
           android {
               namespace = "com.example.livesubtitle"
               compileSdk = 34
-              defaultConfig { applicationId = "com.example.livesubtitle"; minSdk = 26; targetSdk = 34; versionCode = 8; versionName = "1.7" }
+              defaultConfig { applicationId = "com.example.livesubtitle"; minSdk = 26; targetSdk = 34; versionCode = 9; versionName = "1.8" }
               compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
               kotlinOptions { jvmTarget = "17" }
           }
@@ -55,8 +54,49 @@ jobs:
                       <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
                   </activity>
                   <service android:name=".ScreenTranslateService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+                  <service android:name=".SubtitleTileService" android:exported="true" android:label="即時字幕翻譯" android:icon="@android:drawable/ic_menu_sort_by_size" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+                      <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+                  </service>
               </application>
           </manifest>
+          EOF
+          cat << 'EOF' > app/src/main/java/com/example/livesubtitle/SubtitleTileService.kt
+          package com.example.livesubtitle
+          import android.app.PendingIntent
+          import android.content.Intent
+          import android.os.Build
+          import android.service.quicksettings.Tile
+          import android.service.quicksettings.TileService
+
+          class SubtitleTileService : TileService() {
+              override fun onStartListening() {
+                  super.onStartListening()
+                  qsTile?.let {
+                      it.state = if (ScreenTranslateService.isRunning) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+                      it.label = "即時字幕翻譯"
+                      it.updateTile()
+                  }
+              }
+              override fun onClick() {
+                  super.onClick()
+                  if (ScreenTranslateService.isRunning) {
+                      stopService(Intent(this, ScreenTranslateService::class.java))
+                      qsTile?.apply { state = Tile.STATE_INACTIVE; updateTile() }
+                  } else {
+                      val i = Intent(this, MainActivity::class.java).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          putExtra("AUTO_START", true)
+                      }
+                      if (Build.VERSION.SDK_INT >= 34) {
+                          val pi = PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                          startActivityAndCollapse(pi)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          startActivityAndCollapse(i)
+                      }
+                  }
+              }
+          }
           EOF
           cat << 'EOF' > app/src/main/java/com/example/livesubtitle/MainActivity.kt
           package com.example.livesubtitle
@@ -77,6 +117,7 @@ jobs:
               private lateinit var statusText: TextView
               private lateinit var startBtn: Button
               private lateinit var zhOnlyCheck: CheckBox
+              private var autoStart = false
               private val launcher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
                   if (res.resultCode == Activity.RESULT_OK && res.data != null) {
                       try {
@@ -90,16 +131,25 @@ jobs:
               }
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  autoStart = intent?.getBooleanExtra("AUTO_START", false) ?: false
                   val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(64, 64, 64, 64) }
-                  statusText = TextView(this).apply { text = "v1.7 檢查離線模型中..."; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, 0, 0, 24) }
+                  statusText = TextView(this).apply { text = "v1.8 檢查離線模型中..."; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, 0, 0, 24) }
                   zhOnlyCheck = CheckBox(this).apply { text = "只顯示繁體中文（隱藏英文）"; textSize = 15f; setPadding(0, 0, 0, 24) }
                   startBtn = Button(this).apply { text = "啟動全螢幕字幕翻譯"; isEnabled = false; setOnClickListener { startCapture() } }
                   val stopBtn = Button(this).apply { text = "停止服務"; setOnClickListener { stopService(Intent(this@MainActivity, ScreenTranslateService::class.java)) } }
                   layout.addView(statusText); layout.addView(zhOnlyCheck); layout.addView(startBtn); layout.addView(stopBtn); setContentView(layout)
                   val opts = TranslatorOptions.Builder().setSourceLanguage(TranslateLanguage.ENGLISH).setTargetLanguage(TranslateLanguage.CHINESE).build()
                   Translation.getClient(opts).downloadModelIfNeeded(DownloadConditions.Builder().build())
-                      .addOnSuccessListener { statusText.text = "v1.7 模型已就緒！點擊下方啟動"; startBtn.isEnabled = true }
+                      .addOnSuccessListener {
+                          statusText.text = "v1.8 模型已就緒！點擊下方啟動"
+                          startBtn.isEnabled = true
+                          if (autoStart) { autoStart = false; startCapture() }
+                      }
                       .addOnFailureListener { statusText.text = "下載失敗：${it.message}" }
+              }
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  if (intent?.getBooleanExtra("AUTO_START", false) == true && startBtn.isEnabled) startCapture()
               }
               private fun startCapture() {
                   if (!Settings.canDrawOverlays(this)) { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))); return }
@@ -124,6 +174,7 @@ jobs:
           import android.media.projection.*
           import android.os.*
           import android.provider.MediaStore
+          import android.service.quicksettings.TileService
           import android.text.*
           import android.text.style.*
           import android.view.*
@@ -137,6 +188,7 @@ jobs:
           import java.util.*
 
           class ScreenTranslateService : Service() {
+              companion object { var isRunning = false }
               private lateinit var wm: WindowManager
               private var mp: MediaProjection? = null; private var vd: VirtualDisplay? = null; private var ir: ImageReader? = null
               private var boxView: FrameLayout? = null; private lateinit var boxParams: WindowManager.LayoutParams
@@ -193,7 +245,7 @@ jobs:
                   }
                   drag(boxView!!, boxParams); wm.addView(boxView, boxParams)
 
-                  subView = TextView(this).apply { text = "v1.7 就緒，等待英文字幕..."; textSize = 17f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(24, 52, 24, 18) }
+                  subView = TextView(this).apply { text = "v1.8 就緒，等待英文字幕..."; textSize = 17f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(24, 52, 24, 18) }
                   saveBtn = pill("💾 存檔(0)", "#CC2E7D32") { saveLogs() }
                   modeBtn = pill(if (isZhOnly) "🀄 純中文" else "🀄 雙語", if (isZhOnly) "#CC1E88E5" else "#44FFFFFF") {
                       isZhOnly = !isZhOnly; modeBtn?.text = if (isZhOnly) "🀄 純中文" else "🀄 雙語"
@@ -243,91 +295,4 @@ jobs:
                   subView?.text = SpannableString(comb).apply {
                       setSpan(ForegroundColorSpan(Color.parseColor("#B0BEC5")), 0, lastTxt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                       setSpan(RelativeSizeSpan(0.82f), 0, lastTxt.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                      setSpan(ForegroundColorSpan(Color.WHITE), lastTxt.length + 1, comb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                  }
-              }
-              private fun toggleLock() {
-                  val bv = boxView ?: return; isBoxLocked = !isBoxLocked
-                  boxParams.flags = if (isBoxLocked) WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                  bv.background = GradientDrawable().apply { setColor(if (isBoxLocked) Color.TRANSPARENT else Color.parseColor("#15FF0000")); setStroke(if (isBoxLocked) 3 else 4, if (isBoxLocked) Color.parseColor("#88FF4444") else Color.RED); cornerRadius = 12f }
-                  hintView?.visibility = if (isBoxLocked) View.GONE else View.VISIBLE
-                  resizeHandle?.visibility = if (isBoxLocked) View.GONE else View.VISIBLE
-                  lockBtn?.text = if (isBoxLocked) "🔒 已鎖定" else "🔓 鎖定"
-                  (lockBtn?.background as? GradientDrawable)?.setColor(Color.parseColor(if (isBoxLocked) "#CCE53935" else "#44FFFFFF"))
-                  wm.updateViewLayout(bv, boxParams)
-              }
-              @SuppressLint("ClickableViewAccessibility")
-              private fun drag(v: View, p: WindowManager.LayoutParams) {
-                  var ix = 0; var iy = 0; var tx = 0f; var ty = 0f
-                  v.setOnTouchListener { _, e ->
-                      when (e.action) {
-                          MotionEvent.ACTION_DOWN -> { ix = p.x; iy = p.y; tx = e.rawX; ty = e.rawY; true }
-                          MotionEvent.ACTION_MOVE -> { p.x = ix + (e.rawX - tx).toInt(); p.y = iy + (e.rawY - ty).toInt(); wm.updateViewLayout(v, p); true }
-                          else -> false
-                      }
-                  }
-              }
-              @SuppressLint("WrongConstant")
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val code = intent?.getIntExtra("CODE", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
-                  val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("DATA", Intent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra("DATA")
-                  if (data == null) return START_NOT_STICKY
-                  isZhOnly = intent.getBooleanExtra("ZH_ONLY", isZhOnly)
-                  try {
-                      if (Build.VERSION.SDK_INT >= 26) {
-                          getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("sub", "翻譯服務", NotificationManager.IMPORTANCE_LOW))
-                          val n = Notification.Builder(this, "sub").setContentTitle("即時字幕翻譯中").setSmallIcon(android.R.drawable.ic_menu_info_details).build()
-                          if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) else startForeground(1, n)
-                      }
-                      setupViews()
-                      if (!running) {
-                          mp = (getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(code, data)
-                          mp?.registerCallback(object : MediaProjection.Callback() { override fun onStop() { stopSelf() } }, handler)
-                          running = true; ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-                          vd = mp?.createVirtualDisplay("Sub", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, ir?.surface, null, null)
-                          handler.post(object : Runnable { override fun run() { if (running) { if (!busy) scan(); handler.postDelayed(this, 450) } } })
-                      }
-                  } catch (e: Exception) { setupViews(); subView?.text = "錯誤：${e.message}" }
-                  return START_STICKY
-              }
-              private fun scan() {
-                  val bv = boxView ?: return; val img = ir?.acquireLatestImage() ?: return; busy = true
-                  try {
-                      val pl = img.planes[0]
-                      val bmp = Bitmap.createBitmap(w + (pl.rowStride - pl.pixelStride * w) / pl.pixelStride, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(pl.buffer) }
-                      val loc = IntArray(2); bv.getLocationOnScreen(loc)
-                      val cx = loc[0].coerceIn(0, bmp.width - 1); val cy = loc[1].coerceIn(0, bmp.height - 1)
-                      val cw = bv.width.coerceAtMost(bmp.width - cx); val ch = bv.height.coerceAtMost(bmp.height - cy)
-                      if (cw > 10 && ch > 10) {
-                          val crop = Bitmap.createBitmap(bmp, cx, cy, cw, ch)
-                          ocr.process(InputImage.fromBitmap(crop, 0)).addOnSuccessListener { res ->
-                              crop.recycle()
-                              val txt = res.text.replace("✥ 拖曳移動 / 右下縮放", "").replace("↘", "").replace("\n", " ").trim()
-                              if (txt.length >= 2 && txt != lastTxt) {
-                                  lastTxt = txt
-                                  translator.translate(txt).addOnSuccessListener { zh ->
-                                      lastZh = zh; logs.add("[${tFmt.format(Date())}]\n$txt\n$zh")
-                                      saveBtn?.text = "💾 存檔(${logs.size})"; renderSub()
-                                  }
-                              }
-                              busy = false
-                          }.addOnFailureListener { crop.recycle(); busy = false }
-                      } else busy = false
-                      bmp.recycle()
-                  } catch (_: Exception) { busy = false } finally { img.close() }
-              }
-              override fun onDestroy() {
-                  running = false; handler.removeCallbacksAndMessages(null); vd?.release(); ir?.close(); mp?.stop()
-                  boxView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-                  subContainer?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-                  super.onDestroy()
-              }
-          }
-          EOF
-          gradle wrapper --gradle-version 8.5
-          chmod +x gradlew
-          ./gradlew assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LiveSubtitleTranslator-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+                      setSpan(ForegroundColorSpan(Color.WHITE), lastTx
